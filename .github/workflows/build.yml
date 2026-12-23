@@ -1,0 +1,51 @@
+name: build-release
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: debian:trixie
+    steps:
+      - run: apt-get update && apt-get install -y --no-install-recommends build-essential debhelper dpkg-dev python3 ca-certificates
+      - uses: actions/checkout@v4
+      - name: Ekstrak ZIP jika yang diunggah hanya ZIP
+        run: |
+          if [ -f kamera-trixie.zip ]; then
+            python3 -m zipfile -e kamera-trixie.zip /tmp/isi
+            cp -a /tmp/isi/kamera-trixie/. .
+          fi
+      - name: Cek sintaks
+        run: python3 -c "import ast,glob;[ast.parse(open(f).read()) for f in glob.glob('src/*.py')]"
+      - name: Buat ZIP
+        run: bash pack.sh
+      - name: Buat DEB
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then V="${GITHUB_REF_NAME#v}"; else V="1.0.0+build${GITHUB_RUN_NUMBER}"; fi
+          sed -i "1s/(.*)/($V)/" debian/changelog
+          chmod +x debian/rules
+          dpkg-buildpackage -us -uc -b
+          cp ../*.deb dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: paket
+          path: dist/*
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: paket
+          path: dist
+      - name: Unggah ke GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then TAG="$GITHUB_REF_NAME"; else TAG="build-$GITHUB_RUN_NUMBER"; fi
+          gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 ||
+            gh release create "$TAG" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$TAG" --generate-notes
+          gh release upload "$TAG" dist/* -R "$GITHUB_REPOSITORY" --clobber
